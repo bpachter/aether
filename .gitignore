@@ -1,0 +1,19 @@
+node_modules/
+web/dist/
+web/node_modules/
+__pycache__/
+*.pyc
+.env
+.DS_Store
+*.png
+*.mp4
+
+# Keep renders directory but ignore actual render files
+web/public/renders/*.webm
+web/public/renders/*.mp4
+web/public/renders/*.png
+
+# CUDA build artifacts
+cuda/*/build/
+cuda/*/*.o
+cuda/*/*.ptx

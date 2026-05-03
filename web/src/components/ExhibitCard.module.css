@@ -1,0 +1,85 @@
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  transition: border-color 200ms ease, box-shadow 200ms ease, transform 200ms ease;
+  border-top: 2px solid var(--domain-color, var(--accent-blue));
+}
+
+.clickable:hover {
+  border-color: var(--domain-color, var(--accent-blue));
+  box-shadow: 0 0 32px color-mix(in srgb, var(--domain-color, var(--accent-blue)) 20%, transparent);
+  transform: translateY(-2px);
+  cursor: pointer;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.domainDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--domain-color, var(--accent-blue));
+  flex-shrink: 0;
+}
+
+.domain {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--domain-color, var(--accent-blue));
+  flex: 1;
+}
+
+.badge {
+  margin-left: auto;
+}
+
+.body {
+  flex: 1;
+}
+
+.phase {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+
+.name {
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+  line-height: 1.3;
+}
+
+.tagline {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.cta {
+  font-size: 0.8rem;
+  font-family: var(--font-mono);
+  color: var(--domain-color, var(--accent-blue));
+  opacity: 0;
+  transition: opacity 200ms ease;
+  margin-top: 4px;
+}
+
+.clickable:hover .cta {
+  opacity: 1;
+}

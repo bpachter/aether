@@ -1,0 +1,14 @@
+[phases.setup]
+nixPkgs = ["python311", "python311Packages.pip", "nodejs_20", "nodePackages.npm"]
+
+[phases.install]
+cmds = [
+    "pip install --break-system-packages -r requirements.txt",
+    "cd web && npm ci"
+]
+
+[phases.build]
+cmds = ["cd web && npm run build"]
+
+[start]
+cmd = "uvicorn server:app --host 0.0.0.0 --port $PORT"
