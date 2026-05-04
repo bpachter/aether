@@ -46,14 +46,19 @@ export default function Schwarzschild() {
       </header>
 
       <section className={`${styles.section} container`}>
-        <div className="render-placeholder">
-          <div className={styles.placeholderIcon}>◎</div>
-          <div className="label">Phase 1 — First Kernel</div>
-          <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', maxWidth: 300, textAlign: 'center' }}>
-            The Schwarzschild render is Phase 1 — the training wheels kernel that teaches every
-            foundational CUDA concept before Kerr adds spin and complexity.
-          </p>
-        </div>
+        <img
+          src="/renders/schwarzschild.png"
+          alt="Schwarzschild black hole — event horizon shadow, photon ring, and accretion disk rendered on RTX 4090"
+          style={{
+            width: '100%',
+            borderRadius: 'var(--radius-lg)',
+            border: '1px solid var(--border)',
+            display: 'block',
+          }}
+        />
+        <p style={{ marginTop: 12, fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
+          RTX 4090 · 1920×1080 · 8.6ms · 2,088,960 photons · RK4 geodesic integrator · 9000K accretion disk
+        </p>
       </section>
 
       <section className={`${styles.section} container`}>

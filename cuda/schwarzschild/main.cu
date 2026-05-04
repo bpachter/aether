@@ -36,7 +36,7 @@ __device__ bool escaped(float r, float r_obs);
 __device__ bool crossedDisk(float theta_prev, float theta_curr, float r,
                              const SchwarzschildParams& p);
 __device__ float3 diskColor(float r_hit, const SchwarzschildParams& p);
-__device__ float3 starfield(float pr, float ptheta, float L, float E);
+__device__ float3 starfield(int px, int py, float L, float E);
 
 #define CUDA_CHECK(call) do { \
     cudaError_t err = (call); \
@@ -79,6 +79,11 @@ __global__ void renderSchwarzschild(float3* frameBuffer, SchwarzschildParams p) 
 
         rk4Step(r, theta, pr, ptheta, E, L, p.M, h);
 
+        // Reflect theta at the poles — Boyer-Lindquist coords cover [0, pi].
+        // A photon crossing theta=0 or theta=pi reflects back (spherical symmetry).
+        if (theta < 0.0f)            { theta = -theta;           ptheta = -ptheta; }
+        if (theta > (float)M_PI)     { theta = 2.0f*(float)M_PI - theta; ptheta = -ptheta; }
+
         // ④ Early exit: check fate after each step
 
         // Photon swallowed by the event horizon → black
@@ -95,7 +100,7 @@ __global__ void renderSchwarzschild(float3* frameBuffer, SchwarzschildParams p) 
 
         // Photon escaped to infinity → background starfield (gravitationally lensed)
         if (escaped(r, p.r_obs)) {
-            frameBuffer[y * p.width + x] = starfield(pr, ptheta, L, E);
+            frameBuffer[y * p.width + x] = starfield(x, y, L, E);
             return;
         }
     }
@@ -138,16 +143,16 @@ int main(int argc, char** argv) {
     // Default render parameters
     SchwarzschildParams p = {};
     p.M          = 1.0f;
-    p.r_obs      = 50.0f;          // observer at 50 Schwarzschild radii
-    p.theta_obs  = 1.3f;           // 74.5° — slightly above equatorial plane
-    p.fov        = 0.15f;          // radians — wide enough to show full disk
+    p.r_obs      = 100.0f;         // observer at 100M — full shadow fits in frame
+    p.theta_obs  = 1.05f;          // 60° — classic 3/4 view of disk + shadow
+    p.fov        = 0.14f;          // radians — shadow diameter ≈ 0.10 rad, fits with margin
     p.width      = 1920;
     p.height     = 1080;
     p.max_steps  = 20000;
     p.step_init  = 0.5f;
     p.r_disk_in  = iscoRadius(p.M);    // 6M
-    p.r_disk_out = 20.0f;
-    p.disk_temp  = 6.0e6f;             // 6 million Kelvin at ISCO
+    p.r_disk_out = 26.0f;
+    p.disk_temp  = 9000.0f;            // 9000K — visual range: orange outer → blue-white inner
 
     const char* outDir = "./frames";
 

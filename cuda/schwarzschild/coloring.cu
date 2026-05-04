@@ -103,8 +103,8 @@ __device__ float3 diskColor(float r_hit, const SchwarzschildParams& p) {
     // Radial brightness falloff: brightens toward ISCO, dims at outer edge
     float radFade = expf(-1.5f * (r_hit - p.r_disk_in) / (p.r_disk_out - p.r_disk_in));
 
-    // Boost overall brightness for visual impact (normalize to screen-space)
-    const float GAIN = 2.5f;
+    // Boost overall brightness for visual impact
+    const float GAIN = 1.2f;
 
     return make_float3(
         fminf(1.0f, color.x * brightness * radFade * GAIN),
@@ -115,24 +115,23 @@ __device__ float3 diskColor(float r_hit, const SchwarzschildParams& p) {
 
 // ── Background starfield ───────────────────────────────────────────────────
 //
-// Procedural star catalog based on photon escape direction.
-// Phase 1: sparse bright dots with subtle blue/orange color variation.
-// Future: sample an HDR equirectangular starmap (Tycho-2 or Hipparcos catalog).
+// Procedural star catalog keyed on pixel (x,y) so every pixel gets a unique,
+// well-distributed hash regardless of escape momentum values.
+// ~1.5% density — sparse bright dots on deep black, subtle B/G/K color variation.
 
-__device__ float3 starfield(float pr_escaped, float ptheta_escaped,
-                             float L, float E) {
-    // Use escape direction as hash seed (low-cost, deterministic per ray)
-    // Mix multiple components to avoid patterns
-    unsigned int h = __float_as_int(ptheta_escaped) ^ __float_as_int(L);
-    h ^= (h >> 16);
-    h *= 0x45d9f3b;
-    h ^= (h >> 16);
-    h *= 0x45d9f3b;
+__device__ float3 starfield(int px, int py, float L, float E) {
+    // Primary seed: pixel coordinates — guaranteed unique, well-distributed
+    unsigned int h = (unsigned int)(px * 2654435761u) ^ (unsigned int)(py * 2246822519u);
+    // Mix in secondary seed from conserved quantities for directional color variation
+    h ^= __float_as_uint(L) * 0x9e3779b9u;
+    // Wang hash to scatter bits
+    h  = (h ^ (h >> 16)) * 0x45d9f3b;
+    h  = (h ^ (h >> 16)) * 0x45d9f3b;
     h ^= (h >> 16);
 
-    // ~1% of pixels are stars (byte in range [0,2])
-    float duty = (h & 0xFF) / 255.0f;
-    if (duty > 0.012f) return make_float3(0.0f, 0.0f, 0.0f);  // empty sky
+    // ~0.8% of pixels are stars — sparse field on deep black
+    float duty = (h & 0xFFu) / 255.0f;
+    if (duty > 0.008f) return make_float3(0.0f, 0.0f, 0.0f);  // empty sky
 
     // Star brightness varies
     float brightness = ((h >> 8) & 0xFF) / 255.0f;

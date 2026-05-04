@@ -8,7 +8,7 @@ const EXHIBITS: ExhibitMeta[] = [
     name: 'Schwarzschild Black Hole',
     domain: 'relativistic',
     phase: 1,
-    status: 'rendering',
+    status: 'live',
     tagline: 'The simplest solution to Einstein\'s field equations. Perfect spherical symmetry, photon sphere at r = 3M, and the iconic Einstein ring.',
   },
   {

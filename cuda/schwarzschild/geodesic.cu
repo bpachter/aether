@@ -33,9 +33,10 @@ __device__ void schwarzschildDerivatives(
     float sin2T  = sinT * sinT;
     float cosT   = cosf(theta);
 
-    // Protect against singularities
-    if (f < 1e-6f)  f  = 1e-6f;
-    if (sin2T < 1e-8f) sin2T = 1e-8f;
+    // Protect against coordinate singularities at the poles (theta=0, pi)
+    if (f < 1e-6f)    f     = 1e-6f;
+    if (sin2T < 1e-6f) sin2T = 1e-6f;
+    if (fabsf(sinT) < 1e-3f) sinT = copysignf(1e-3f, sinT);
 
     dr      = f * pr;
     dtheta  = ptheta / r2;
@@ -78,17 +79,17 @@ __device__ void rk4Step(
 
 // ── Termination conditions ─────────────────────────────────────────────────
 
-__device__ inline bool hitHorizon(float r, float M) {
+__device__ bool hitHorizon(float r, float M) {
     return r <= 2.0f * M * 1.02f;  // 2% margin to avoid numerical issues at horizon
 }
 
-__device__ inline bool escaped(float r, float r_obs) {
+__device__ bool escaped(float r, float r_obs) {
     return r >= r_obs * 1.5f;
 }
 
 // Returns true if photon crossed the equatorial plane this step.
 // Uses sign flip of cos(theta) to detect the crossing.
-__device__ inline bool crossedDisk(float theta_prev, float theta_curr,
+__device__ bool crossedDisk(float theta_prev, float theta_curr,
                                     float r, const SchwarzschildParams& p)
 {
     float c_prev = cosf(theta_prev);
