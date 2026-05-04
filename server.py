@@ -33,6 +33,8 @@ if DIST.exists():
     if (DIST / "renders").exists():
         app.mount("/renders", StaticFiles(directory=DIST / "renders"), name="renders")
 
-    @app.get("/{full_path:path}")
-    async def spa(_: str):
+@app.get("/{full_path:path}")
+async def spa(full_path: str):
+    if DIST.exists():
         return FileResponse(DIST / "index.html")
+    return {"status": "building", "message": "Web assets not built yet"}
