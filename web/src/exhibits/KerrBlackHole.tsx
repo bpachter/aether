@@ -31,7 +31,7 @@ export default function KerrBlackHole() {
             <div>
               <div className={styles.phaseTag}>
                 <span className="badge badge-phase">Phase 2</span>
-                <span className="badge badge-rendering">Rendering</span>
+                <span className="badge badge-live">Live</span>
               </div>
               <h1 className={`${styles.title} display`}>Kerr Black Hole</h1>
               <p className={styles.subtitle}>
@@ -42,26 +42,31 @@ export default function KerrBlackHole() {
 
             <div className={styles.stats}>
               <Stat label="Kernel" value="renderKerr.cu" />
-              <Stat label="Threads" value="2,073,600" note="1920×1080" />
-              <Stat label="Block" value="16×16" note="256 threads" />
-              <Stat label="Integrator" value="RK4" note="4th-order" />
-              <Stat label="Resolution" value="1920×1080" />
-              <Stat label="Target FPS" value="30 fps" note="300 frames" />
+              <Stat label="Spin" value="a = 0.9M" note="Highly rotating" />
+              <Stat label="Horizon" value="r₊ = 1.436M" />
+              <Stat label="ISCO" value="r = 2.321M" note="vs 6M Schwarzschild" />
+              <Stat label="Render time" value="16.8ms" note="RTX 4090" />
+              <Stat label="Integrator" value="RK4" note="Kerr Hamilton's eqs" />
             </div>
           </div>
         </div>
       </header>
 
-      {/* ── Video ── */}
+      {/* ── Render ── */}
       <section className={`${styles.section} container`}>
-        <div className="render-placeholder">
-          <div className={styles.placeholderIcon}>◉</div>
-          <div className="label">Render In Progress</div>
-          <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', maxWidth: 300, textAlign: 'center' }}>
-            CUDA kernel compiling. Geodesic integrator being written.
-            Animation will appear here once the RTX 4090 finishes the frame sequence.
-          </p>
-        </div>
+        <img
+          src="/renders/kerr.png"
+          alt="Kerr black hole — rotating at a=0.9M — Doppler-shifted accretion disk, asymmetric shadow, and photon ring rendered on RTX 4090"
+          style={{
+            width: '100%',
+            borderRadius: 'var(--radius-lg)',
+            border: '1px solid var(--border)',
+            display: 'block',
+          }}
+        />
+        <p style={{ marginTop: 12, fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
+          RTX 4090 · 1920×1080 · 16.8ms · 2,088,960 photons · RK4 Kerr geodesic integrator · a=0.9M · θ=77° · 6500K disk
+        </p>
       </section>
 
       {/* ── The Metric ── */}

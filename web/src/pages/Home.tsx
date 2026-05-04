@@ -17,7 +17,7 @@ const EXHIBITS: ExhibitMeta[] = [
     name: 'Kerr Black Hole',
     domain: 'relativistic',
     phase: 2,
-    status: 'rendering',
+    status: 'live',
     tagline: 'A rotating black hole dragging spacetime itself. Frame dragging, asymmetric gravitational lensing, Doppler-shifted accretion disk.',
   },
   {

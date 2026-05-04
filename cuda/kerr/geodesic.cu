@@ -1,220 +1,239 @@
-// Kerr geodesic integrator — RK4 ODE solver for null geodesics in Boyer-Lindquist coords.
+// Kerr null geodesic integrator — Hamilton's equations in Boyer-Lindquist coordinates.
 //
-// State vector: [t, r, theta, phi, pt, pr, ptheta, pphi] — 8 floats per photon.
-// All 8 floats live in registers (fastest GPU memory, zero latency).
+// State vector: (r, θ, pr, pθ) — 4 floats per photon, all in GPU registers.
+// Conserved quantities E = -pt and L = pφ allow dimensional reduction from
+// 8-component (t,r,θ,φ,pt,pr,pθ,pφ) to just these 4.
 //
-// References:
-//   Bardeen, Press & Teukolsky (1972) — geodesics in Kerr spacetime
-//   Luminet (1979) — original black hole image calculation
-//   James et al. (2015) — Interstellar rendering (DNEG/Kip Thorne)
+// The Hamiltonian for a null geodesic is:
+//   2H = g^μν pμ pν = g^tt pt² + 2g^tφ pt pφ + g^rr pr² + g^θθ pθ² + g^φφ pφ² = 0
+//
+// Substituting pt = -E, pφ = L:
+//   2H = g^tt E² - 2g^tφ EL + g^rr pr² + g^θθ pθ² + g^φφ L²
+//
+// Hamilton's equations:
+//   dr/dλ    = ∂H/∂pr   = g^rr pr
+//   dθ/dλ    = ∂H/∂pθ   = g^θθ pθ
+//   dpr/dλ   = -∂H/∂r
+//   dpθ/dλ   = -∂H/∂θ
+//
+// Partial derivatives computed via the log-derivative identity:
+//   ∂g^tt/∂r  = g^tt  · (A'/A - Σ'/Σ - Δ'/Δ)
+//   ∂g^tφ/∂r  = g^tφ  · (1/r  - Σ'/Σ - Δ'/Δ)
+//   ∂g^rr/∂r  = g^rr  · (Δ'/Δ - Σ'/Σ)
+//   ∂g^θθ/∂r  = g^θθ  · (-Σ'/Σ)
+//   ∂g^φφ/∂r  = g^φφ  · (N'/N - Σ'/Σ - Δ'/Δ)
+//   ∂g^tt/∂θ  = g^tt  · (Aθ/A - Σθ/Σ)
+//   ∂g^tφ/∂θ  = g^tφ  · (-Σθ/Σ)
+//   ∂g^rr/∂θ  = g^rr  · (-Σθ/Σ)
+//   ∂g^θθ/∂θ  = g^θθ  · (-Σθ/Σ)
+//   ∂g^φφ/∂θ  = g^φφ  · (Nθ/N - Σθ/Σ - 2cosθ/sinθ)
+//
+// Reference: Bardeen, Press & Teukolsky (1972); James et al. (2015) Interstellar paper.
 
 #include <cuda_runtime.h>
 #include <math.h>
 #include "params.h"
 
-// ── Kerr geometry helpers ──────────────────────────────────────────────────
+// ── Geodesic derivatives ───────────────────────────────────────────────────
 
-__device__ inline float sigma(float r, float theta, float a) {
-    float cosT = cosf(theta);
-    return r*r + a*a * cosT*cosT;
-}
-
-__device__ inline float delta(float r, float M, float a) {
-    return r*r - 2.0f*M*r + a*a;
-}
-
-// ── Geodesic derivatives (right-hand side of Hamilton's equations) ─────────
-//
-// The Kerr metric in Boyer-Lindquist coordinates admits two conserved quantities
-// per geodesic: energy E = -pt and axial angular momentum L = pphi.
-// These allow dimensional reduction from 4D to 2D effective potential problem.
-//
-// We integrate the full 8-component state to allow generic (non-equatorial) orbits.
-
-__device__ void geodesicDerivatives(
-    const float4& pos,   // (t, r, theta, phi)
-    const float4& mom,   // (pt, pr, ptheta, pphi)
-    float4& dpos,        // output: d/dlambda of position
-    float4& dmom,        // output: d/dlambda of momentum
-    const KerrParams& p)
+__device__ void kerrDerivatives(
+    float r, float theta, float pr, float ptheta,
+    float E, float L, float M, float a,
+    float& dr_dl, float& dtheta_dl, float& dpr_dl, float& dptheta_dl)
 {
-    float r     = pos.y;
-    float theta = pos.z;
-    float M     = p.M;
-    float a     = p.a;
+    float s    = sinf(theta);
+    float c    = cosf(theta);
+    float s2   = s * s;
+    float c2   = c * c;
+    float r2   = r * r;
+    float a2   = a * a;
+    float rpa2 = r2 + a2;
 
-    float sinT  = sinf(theta);
-    float cosT  = cosf(theta);
-    float sin2T = sinT * sinT;
+    // Guard polar singularity (sin θ = 0).  Use 1e-4 floor to prevent cotT blow-up.
+    if (s2 < 1e-4f * 1e-4f) {
+        s2 = 1e-4f * 1e-4f;
+        s  = (s >= 0.0f) ? 1e-4f : -1e-4f;
+    }
 
-    float Sig   = sigma(r, theta, a);
-    float Del   = delta(r, M, a);
-    float rho2  = Sig;  // same quantity, alternate name from some refs
+    // ── Metric quantities ──────────────────────────────────────────────────
+    float Sig = r2 + a2*c2;          // Σ = r² + a²cos²θ
+    float Del = r2 - 2.0f*M*r + a2;  // Δ = r² - 2Mr + a²
+    float A_  = rpa2*rpa2 - Del*a2*s2; // A = (r²+a²)² - Δa²sin²θ
+    float N_  = Del - a2*s2;           // N = Δ - a²sin²θ = r²-2Mr+a²cos²θ
 
-    // Position derivatives (contravariant 4-velocity from metric inverse)
-    // Derived from Bardeen et al. (1972) equations 2.9 - 2.14
-    float A    = (r*r + a*a)*(r*r + a*a) - Del * a*a * sin2T;
-    float Sig2 = Sig * Sig;
+    // Guard against coordinate singularities
+    float invSig = 1.0f / fmaxf(Sig, 1e-10f);
+    float invDel = 1.0f / (fabsf(Del) > 1e-10f ? Del : copysignf(1e-10f, Del));
+    float invA   = 1.0f / fmaxf(A_, 1e-10f);
+    // N can be negative inside the ergosphere — protect sign
+    float invN   = 1.0f / (fabsf(N_) > 1e-8f ? N_ : copysignf(1e-8f, N_));
 
-    dpos.x = -(1.0f - 2.0f*M*r/Sig) * mom.x  // dt/dlambda
-             - 2.0f*M*a*r*sin2T/Sig * mom.w;
+    // ── Inverse metric components ──────────────────────────────────────────
+    float gtt   = -A_   * invSig * invDel;
+    float gtph  = -2.0f*M*a*r * invSig * invDel;
+    float grr   =  Del  * invSig;
+    float gthth =  invSig;
+    float gphph =  N_   * invSig * invDel / fmaxf(s2, 1e-8f);
 
-    dpos.y = Del / Sig * mom.y;               // dr/dlambda
+    // ── Position derivatives ───────────────────────────────────────────────
+    dr_dl     = grr   * pr;      // dr/dλ    = g^rr pr
+    dtheta_dl = gthth * ptheta;  // dθ/dλ    = g^θθ pθ
 
-    dpos.z = 1.0f / Sig * mom.z;              // dtheta/dlambda
+    // ── r-derivatives of inverse metric (log-derivative identity) ──────────
+    float dSig_dr = 2.0f * r;
+    float dDel_dr = 2.0f * r - 2.0f * M;
+    float dA_dr   = 4.0f*r*rpa2 - 2.0f*(r - M)*a2*s2;  // 4r(r²+a²) - 2(r-M)a²sin²θ
+    // N' = Δ' = 2(r-M) since N = Δ - a²sin²θ and ∂(a²sin²θ)/∂r = 0
+    float dN_dr   = dDel_dr;
 
-    dpos.w = -2.0f*M*a*r / (Sig * Del) * mom.x   // dphi/dlambda
-             + (A / (Sig2 * Del)) * sin2T * mom.w
-             - a*a*sin2T / (Sig * Del) * mom.x; // TODO: simplify with full Kerr inverse metric
+    float dgtt_dr   = gtt   * (dA_dr*invA   - dSig_dr*invSig - dDel_dr*invDel);
+    float dgtph_dr  = gtph  * (1.0f/r       - dSig_dr*invSig - dDel_dr*invDel);
+    float dgrr_dr   = grr   * (dDel_dr*invDel - dSig_dr*invSig);
+    float dgthth_dr = gthth * (-dSig_dr*invSig);
+    float dgphph_dr = gphph * (dN_dr*invN   - dSig_dr*invSig - dDel_dr*invDel);
 
-    // Momentum derivatives (Christoffel symbols contracted with 4-momentum)
-    // Placeholder structure — fill in full Christoffel computation.
-    // See Rauch & Blandford (1994), Appendix A for the explicit expressions.
-    float dSig_dr     =  2.0f * r;
-    float dSig_dtheta = -2.0f * a*a * sinT * cosT;
-    float dDel_dr     =  2.0f * r - 2.0f * M;
+    // dpr/dλ = -½ ∂r(g^tt E² - 2g^tφ EL + g^rr pr² + g^θθ pθ² + g^φφ L²)
+    dpr_dl = -0.5f * (dgtt_dr  * E*E
+                    - 2.0f * dgtph_dr * E*L
+                    + dgrr_dr  * pr*pr
+                    + dgthth_dr * ptheta*ptheta
+                    + dgphph_dr * L*L);
 
-    dmom.x = 0.0f;  // pt conserved (energy)
+    // ── θ-derivatives of inverse metric ────────────────────────────────────
+    // Σθ = ∂Σ/∂θ = -2a²sinθcosθ
+    // Aθ = ∂A/∂θ = -Δ·∂(a²sin²θ)/∂θ = -2Δa²sinθcosθ
+    // Nθ = ∂N/∂θ = -∂(a²sin²θ)/∂θ = -2a²sinθcosθ  (same as Σθ!)
+    float Sig_th = -2.0f * a2 * s * c;   // ∂Σ/∂θ
+    float A_th   = -2.0f * Del * a2 * s * c; // ∂A/∂θ
+    // Nθ = Σθ (both equal -2a²sc)
+    float N_th   = Sig_th;
 
-    dmom.y = -0.5f / (Sig * Del) * (
-        mom.y * mom.y * (Del * dSig_dr - Sig * dDel_dr)
-        // + angular momentum terms (add during Phase 2 implementation)
-    );
+    float cotT = c / fmaxf(fabsf(s), 3e-3f);  // cosθ/sinθ — clamp prevents blow-up at poles
 
-    dmom.z = -sinT * cosT / Sig * (
-        -a*a * mom.y*mom.y  // simplified; expand during implementation
-    );
+    float dgtt_dth   = gtt   * (A_th*invA   - Sig_th*invSig);
+    float dgtph_dth  = gtph  * (-Sig_th*invSig);
+    float dgrr_dth   = grr   * (-Sig_th*invSig);
+    float dgthth_dth = gthth * (-Sig_th*invSig);
+    // The extra -2cotθ comes from ∂(1/sin²θ)/∂θ = -2cosθ/sin³θ = -2cotθ/sin²θ
+    float dgphph_dth = gphph * (N_th*invN - Sig_th*invSig - 2.0f*cotT);
 
-    dmom.w = 0.0f;  // pphi conserved (angular momentum)
+    // dpθ/dλ = -½ ∂θ(...)
+    dptheta_dl = -0.5f * (dgtt_dth  * E*E
+                        - 2.0f * dgtph_dth * E*L
+                        + dgrr_dth  * pr*pr
+                        + dgthth_dth * ptheta*ptheta
+                        + dgphph_dth * L*L);
+
+    // Hard clamp on both derivatives prevents NaN/inf from coordinate singularities
+    dpr_dl     = fmaxf(-1e4f, fminf(1e4f, dpr_dl));
+    dptheta_dl = fmaxf(-1e4f, fminf(1e4f, dptheta_dl));
 }
 
 // ── 4th-order Runge-Kutta step ─────────────────────────────────────────────
 
 __device__ void rk4Step(
-    float4& pos,
-    float4& mom,
-    float h,
-    const KerrParams& p)
+    float& r, float& theta, float& pr, float& ptheta,
+    float E, float L, float M, float a, float h)
 {
-    float4 k1p, k1m, k2p, k2m, k3p, k3m, k4p, k4m;
+    float dr1, dt1, dp1, dpt1;
+    float dr2, dt2, dp2, dpt2;
+    float dr3, dt3, dp3, dpt3;
+    float dr4, dt4, dp4, dpt4;
 
-    // k1
-    geodesicDerivatives(pos, mom, k1p, k1m, p);
+    kerrDerivatives(r,              theta,             pr,              ptheta,             E, L, M, a, dr1, dt1, dp1, dpt1);
+    kerrDerivatives(r+0.5f*h*dr1,  theta+0.5f*h*dt1, pr+0.5f*h*dp1,  ptheta+0.5f*h*dpt1, E, L, M, a, dr2, dt2, dp2, dpt2);
+    kerrDerivatives(r+0.5f*h*dr2,  theta+0.5f*h*dt2, pr+0.5f*h*dp2,  ptheta+0.5f*h*dpt2, E, L, M, a, dr3, dt3, dp3, dpt3);
+    kerrDerivatives(r+h*dr3,       theta+h*dt3,       pr+h*dp3,       ptheta+h*dpt3,       E, L, M, a, dr4, dt4, dp4, dpt4);
 
-    // k2
-    float4 p2 = make_float4(pos.x + 0.5f*h*k1p.x, pos.y + 0.5f*h*k1p.y,
-                             pos.z + 0.5f*h*k1p.z, pos.w + 0.5f*h*k1p.w);
-    float4 m2 = make_float4(mom.x + 0.5f*h*k1m.x, mom.y + 0.5f*h*k1m.y,
-                             mom.z + 0.5f*h*k1m.z, mom.w + 0.5f*h*k1m.w);
-    geodesicDerivatives(p2, m2, k2p, k2m, p);
-
-    // k3
-    float4 p3 = make_float4(pos.x + 0.5f*h*k2p.x, pos.y + 0.5f*h*k2p.y,
-                             pos.z + 0.5f*h*k2p.z, pos.w + 0.5f*h*k2p.w);
-    float4 m3 = make_float4(mom.x + 0.5f*h*k2m.x, mom.y + 0.5f*h*k2m.y,
-                             mom.z + 0.5f*h*k2m.z, mom.w + 0.5f*h*k2m.w);
-    geodesicDerivatives(p3, m3, k3p, k3m, p);
-
-    // k4
-    float4 p4 = make_float4(pos.x + h*k3p.x, pos.y + h*k3p.y,
-                             pos.z + h*k3p.z, pos.w + h*k3p.w);
-    float4 m4 = make_float4(mom.x + h*k3m.x, mom.y + h*k3m.y,
-                             mom.z + h*k3m.z, mom.w + h*k3m.w);
-    geodesicDerivatives(p4, m4, k4p, k4m, p);
-
-    // Combine
-    pos.x += h/6.0f * (k1p.x + 2.0f*k2p.x + 2.0f*k3p.x + k4p.x);
-    pos.y += h/6.0f * (k1p.y + 2.0f*k2p.y + 2.0f*k3p.y + k4p.y);
-    pos.z += h/6.0f * (k1p.z + 2.0f*k2p.z + 2.0f*k3p.z + k4p.z);
-    pos.w += h/6.0f * (k1p.w + 2.0f*k2p.w + 2.0f*k3p.w + k4p.w);
-
-    mom.x += h/6.0f * (k1m.x + 2.0f*k2m.x + 2.0f*k3m.x + k4m.x);
-    mom.y += h/6.0f * (k1m.y + 2.0f*k2m.y + 2.0f*k3m.y + k4m.y);
-    mom.z += h/6.0f * (k1m.z + 2.0f*k2m.z + 2.0f*k3m.z + k4m.z);
-    mom.w += h/6.0f * (k1m.w + 2.0f*k2m.w + 2.0f*k3m.w + k4m.w);
+    float w = h / 6.0f;
+    r      += w * (dr1  + 2.0f*dr2  + 2.0f*dr3  + dr4);
+    theta  += w * (dt1  + 2.0f*dt2  + 2.0f*dt3  + dt4);
+    pr     += w * (dp1  + 2.0f*dp2  + 2.0f*dp3  + dp4);
+    ptheta += w * (dpt1 + 2.0f*dpt2 + 2.0f*dpt3 + dpt4);
 }
 
-// ── Termination tests ──────────────────────────────────────────────────────
+// ── Termination conditions ─────────────────────────────────────────────────
 
-__device__ inline bool hitHorizon(const float4& pos, const KerrParams& p) {
-    return pos.y <= p.r_horizon * 1.01f;
+__device__ bool hitHorizon(float r, float r_horizon) {
+    return r <= r_horizon * 1.01f;
 }
 
-__device__ inline bool escaped(const float4& pos, const KerrParams& p) {
-    return pos.y >= p.r_obs * 2.0f;
+__device__ bool escaped(float r, float r_obs) {
+    return r >= r_obs * 1.5f;
 }
 
-__device__ inline bool hitDisk(const float4& pos, const KerrParams& p) {
-    float theta = pos.z;
-    float r     = pos.y;
-    // Disk is equatorial (theta ~ pi/2), between r_disk_in and r_disk_out
-    float halfThick = 0.05f;  // half-thickness in radians
-    return (fabsf(theta - (float)M_PI/2.0f) < halfThick)
-        && (r >= p.r_disk_in)
-        && (r <= p.r_disk_out);
+// Sign flip of cos(θ) detects equatorial plane crossing.
+__device__ bool crossedDisk(float theta_prev, float theta_curr,
+                             float r, const KerrParams& p)
+{
+    float c_prev = cosf(theta_prev);
+    float c_curr = cosf(theta_curr);
+    bool  crossed = (c_prev * c_curr) < 0.0f;
+    return crossed && (r >= p.r_disk_in) && (r <= p.r_disk_out);
 }
 
 // ── Photon initialization ──────────────────────────────────────────────────
+//
+// Maps pixel (px, py) to initial state (r, θ, pr, pθ) + conserved (E, L).
+//
+// Observer sits at (r_obs, frame_theta, 0) in Boyer-Lindquist.
+// Screen coordinates (dx, dy) give local photon direction in the ZAMO frame.
+//
+// For large r_obs the tetrad reduces to:
+//   p_r      = n_r · √(Σ_obs / Δ_obs)
+//   p_θ      = n_θ · √Σ_obs
+//   L = p_φ  = n_φ · r_obs · sinθ_obs   (flat-space approximation, valid for r >> M)
+//
+// E is solved exactly from the null condition g^μν pμ pν = 0:
+//   g^tt E² - 2g^tφ EL + (g^rr pr² + g^θθ pθ² + g^φφ L²) = 0
+//   → E = [g^tφ L - √((g^tφ L)² - g^tt · S)] / g^tt
+// where S = g^rr pr² + g^θθ pθ² + g^φφ L².
 
 __device__ void initPhoton(
     int px, int py,
-    int width, int height,
     const KerrParams& p,
-    float4& pos,
-    float4& mom)
+    float& r0, float& theta0, float& pr0, float& ptheta0,
+    float& E, float& L)
 {
-    // Map pixel to screen-plane angular offset
-    float aspect = (float)width / (float)height;
-    float dx = ((float)px / (float)(width  - 1) - 0.5f) * p.fov * aspect;
-    float dy = ((float)py / (float)(height - 1) - 0.5f) * p.fov;
+    float aspect = (float)p.width / (float)p.height;
+    float dx = ((float)px / (float)(p.width  - 1) - 0.5f) * p.fov * aspect;
+    float dy = ((float)py / (float)(p.height - 1) - 0.5f) * p.fov;
 
-    // Place photon at observer, aimed at (dx, dy) offset from line of sight
-    pos = make_float4(0.0f, p.r_obs, p.frame_theta + dy, p.phi_obs + dx);
+    // Local frame direction: (0,0) = center = straight toward BH
+    float n_phi   =  dx;
+    float n_theta = -dy;
+    float n_r     = -sqrtf(fmaxf(0.0f, 1.0f - dx*dx - dy*dy));
 
-    // Initial 4-momentum: primarily radial (inward), perturbed by screen offset
-    // Null condition ds^2 = 0 normalized by camera frame metric
-    // Simplified initialization — refine with proper camera frame transformation
-    float pr0 = -1.0f;  // inward radial (sign convention: r decreasing toward BH)
-    mom = make_float4(-1.0f, pr0, dy * p.r_obs, dx * p.r_obs * sinf(p.frame_theta));
-}
+    // Observer position
+    float theta_obs = p.frame_theta;
+    float c_obs = cosf(theta_obs);
+    float s_obs = sinf(theta_obs);
+    float r2_obs = p.r_obs * p.r_obs;
+    float a2     = p.a * p.a;
+    float M      = p.M;
 
-// ── Main kernel ────────────────────────────────────────────────────────────
+    float Sig_obs = r2_obs + a2*c_obs*c_obs;
+    float Del_obs = r2_obs - 2.0f*M*p.r_obs + a2;
+    float A_obs   = (r2_obs+a2)*(r2_obs+a2) - Del_obs*a2*s_obs*s_obs;
+    float N_obs   = Del_obs - a2*s_obs*s_obs;
 
-__global__ void renderKerr(float3* frameBuffer, KerrParams params) {
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= params.width || y >= params.height) return;
+    // Photon momentum from ZAMO tetrad (flat-space valid at r_obs >> M)
+    r0      = p.r_obs;
+    theta0  = theta_obs;
+    pr0     = n_r     * sqrtf(Sig_obs / Del_obs);  // p_r from tetrad
+    ptheta0 = n_theta * sqrtf(Sig_obs);             // p_θ from tetrad
+    L       = n_phi   * p.r_obs * s_obs;            // p_φ = L (flat-space approximation)
 
-    float4 pos, mom;
-    initPhoton(x, y, params.width, params.height, params, pos, mom);
+    // Solve for E from null condition g^μν pμ pν = 0
+    float invSig = 1.0f / Sig_obs;
+    float invDel = 1.0f / Del_obs;
+    float gtt   = -A_obs * invSig * invDel;
+    float gtph  = -2.0f*M*p.a*p.r_obs * invSig * invDel;
+    float grr   =  Del_obs * invSig;
+    float gthth =  invSig;
+    float gphph =  N_obs * invSig * invDel / fmaxf(s_obs*s_obs, 1e-8f);
 
-    // Adaptive step: smaller near the horizon where curvature is extreme
-    float h = params.step_size;
-
-    for (int step = 0; step < params.max_steps; step++) {
-        // Decrease step size when close to horizon
-        float proximity = (pos.y - params.r_horizon) / params.r_horizon;
-        h = params.step_size * fminf(1.0f, proximity * proximity + 0.01f);
-
-        rk4Step(pos, mom, h, params);
-
-        if (hitHorizon(pos, params)) {
-            frameBuffer[y * params.width + x] = make_float3(0.0f, 0.0f, 0.0f);
-            return;
-        }
-        if (hitDisk(pos, params)) {
-            // diskColor defined in coloring.cu (via device function linkage)
-            extern __device__ float3 diskColor(const float4& pos, const float4& mom, const KerrParams& p);
-            frameBuffer[y * params.width + x] = diskColor(pos, mom, params);
-            return;
-        }
-        if (escaped(pos, params)) {
-            // starfield defined in coloring.cu
-            extern __device__ float3 starfield(const float4& mom);
-            frameBuffer[y * params.width + x] = starfield(mom);
-            return;
-        }
-    }
-
-    frameBuffer[y * params.width + x] = make_float3(0.0f, 0.0f, 0.0f);
+    float S    = grr*pr0*pr0 + gthth*ptheta0*ptheta0 + gphph*L*L;
+    float disc = sqrtf(fmaxf(0.0f, gtph*L*gtph*L - gtt*S));
+    E = (gtph*L - disc) / gtt;  // future-directed root (E > 0)
 }
