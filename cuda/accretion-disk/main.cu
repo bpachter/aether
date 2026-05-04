@@ -1,0 +1,236 @@
+// Aether — Phase 3: Kerr Accretion Disk Renderer
+//
+// Near-equatorial close-up of a spinning black hole's accretion disk.
+// Observer at r=30M, sweeping θ from 87° (edge-on) to 74° over 240 frames —
+// the critical regime where the back disk is gravitationally lensed from below
+// the equatorial plane to appear OVER the black hole's shadow.
+//
+// Physically, this is identical to Phase 2 (Kerr geodesics, same Hamilton
+// equations), but the close observer and near-equatorial angle reveal the
+// disk topology that is completely hidden from polar viewing angles.
+//
+// Build:
+//   cd cuda/accretion-disk && mkdir -p build && cd build
+//   cmake .. -DCMAKE_BUILD_TYPE=Release && make -j$(nproc)
+//
+// Run (single frame):
+//   ./accretion_render
+//
+// Run (240-frame animation — near-equatorial θ sweep):
+//   ./accretion_render --animate --frames 240 --outdir ./frames
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <cuda_runtime.h>
+
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "../schwarzschild/stb_image_write.h"
+
+#include "params.h"
+
+__device__ void initPhoton(int px, int py, const KerrParams& p,
+                           float& r0, float& theta0, float& pr0, float& ptheta0,
+                           float& E, float& L);
+__device__ void rk4Step(float& r, float& theta, float& pr, float& ptheta,
+                        float E, float L, float M, float a, float h);
+__device__ bool hitHorizon(float r, float r_horizon);
+__device__ bool escaped(float r, float r_obs);
+__device__ bool crossedDisk(float theta_prev, float theta_curr, float r, const KerrParams& p);
+__device__ float3 diskColor(float r_hit, float E, float L, const KerrParams& p);
+__device__ float3 starfield(int px, int py, float L, float E);
+
+#define CUDA_CHECK(call) do { \
+    cudaError_t _e = (call); \
+    if (_e != cudaSuccess) { \
+        fprintf(stderr, "CUDA error %s:%d — %s\n", __FILE__, __LINE__, cudaGetErrorString(_e)); \
+        exit(EXIT_FAILURE); \
+    } \
+} while (0)
+
+// ── Render kernel ──────────────────────────────────────────────────────────
+
+__global__ void renderAccretion(float3* frameBuffer, KerrParams p) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= p.width || y >= p.height) return;
+
+    float r, theta, pr, ptheta, E, L;
+    initPhoton(x, y, p, r, theta, pr, ptheta, E, L);
+
+    float theta_prev = theta;
+
+    for (int step = 0; step < p.max_steps; step++) {
+        float proximity = (r - p.r_horizon) / (10.0f * p.M);
+        float h = p.step_size * fminf(1.0f, proximity*proximity + 0.01f);
+        h = fmaxf(h, 1e-5f);
+
+        theta_prev = theta;
+        rk4Step(r, theta, pr, ptheta, E, L, p.M, p.a, h);
+
+        if (theta < 0.0f)              { theta = -theta;                   ptheta = -ptheta; }
+        if (theta > (float)M_PI)       { theta = 2.0f*(float)M_PI - theta; ptheta = -ptheta; }
+
+        if (hitHorizon(r, p.r_horizon)) {
+            frameBuffer[y * p.width + x] = make_float3(0.0f, 0.0f, 0.0f);
+            return;
+        }
+
+        if (crossedDisk(theta_prev, theta, r, p)) {
+            frameBuffer[y * p.width + x] = diskColor(r, E, L, p);
+            return;
+        }
+
+        if (escaped(r, p.r_obs)) {
+            frameBuffer[y * p.width + x] = starfield(x, y, L, E);
+            return;
+        }
+    }
+
+    frameBuffer[y * p.width + x] = make_float3(0.0f, 0.0f, 0.0f);
+}
+
+// ── PNG export with gamma correction ──────────────────────────────────────
+
+static void writePNG(const char* path, const float3* buf, int width, int height) {
+    unsigned char* img = (unsigned char*)malloc((size_t)width * height * 3);
+    if (!img) { fprintf(stderr, "malloc failed\n"); return; }
+
+    for (int i = 0; i < width * height; i++) {
+        float r = powf(fminf(1.0f, fmaxf(0.0f, buf[i].x)), 1.0f / 2.2f);
+        float g = powf(fminf(1.0f, fmaxf(0.0f, buf[i].y)), 1.0f / 2.2f);
+        float b = powf(fminf(1.0f, fmaxf(0.0f, buf[i].z)), 1.0f / 2.2f);
+        img[i*3 + 0] = (unsigned char)(r * 255.0f);
+        img[i*3 + 1] = (unsigned char)(g * 255.0f);
+        img[i*3 + 2] = (unsigned char)(b * 255.0f);
+    }
+
+    if (!stbi_write_png(path, width, height, 3, img, width * 3))
+        fprintf(stderr, "Failed to write %s\n", path);
+    free(img);
+}
+
+// ── Entry point ────────────────────────────────────────────────────────────
+
+int main(int argc, char** argv) {
+    KerrParams p = {};
+    p.M         = 1.0f;
+    p.a         = 0.9f;
+    p.r_obs     = 30.0f;              // close observer — 3× nearer than Phase 2
+    p.theta_obs = 87.0f * (float)M_PI / 180.0f;  // 87° — near-equatorial
+    p.phi_obs   = 0.0f;
+    p.fov       = 0.25f;              // wider FOV than Phase 2's 0.14
+    p.width     = 1920;
+    p.height    = 1080;
+    p.max_steps = 30000;
+    p.step_size = 0.5f;
+    p.r_horizon = horizonRadius(p.M, p.a);
+    p.r_disk_in = iscoRadius(p.M, p.a);
+    p.r_disk_out = 18.0f;             // wider disk than Phase 2's 14M
+    p.disk_temp  = 8500.0f;           // hotter — more color range across disk
+    p.frame_theta = p.theta_obs;
+
+    const char* outDir = "./frames";
+    int  nFrames = 1;
+    bool animate = false;
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--animate"))               animate  = true;
+        if (!strcmp(argv[i], "--frames") && i+1 < argc)  nFrames  = atoi(argv[++i]);
+        if (!strcmp(argv[i], "--outdir") && i+1 < argc)  outDir   = argv[++i];
+        if (!strcmp(argv[i], "--spin")   && i+1 < argc) {
+            p.a = atof(argv[++i]);
+            p.r_horizon = horizonRadius(p.M, p.a);
+            p.r_disk_in = iscoRadius(p.M, p.a);
+        }
+        if (!strcmp(argv[i], "--robs")   && i+1 < argc)  p.r_obs     = atof(argv[++i]);
+        if (!strcmp(argv[i], "--theta")  && i+1 < argc) {
+            p.theta_obs = atof(argv[++i]);
+            p.frame_theta = p.theta_obs;
+        }
+        if (!strcmp(argv[i], "--temp")   && i+1 < argc)  p.disk_temp = atof(argv[++i]);
+        if (!strcmp(argv[i], "--fov")    && i+1 < argc)  p.fov       = atof(argv[++i]);
+        if (!strcmp(argv[i], "--width")  && i+1 < argc)  p.width     = atoi(argv[++i]);
+        if (!strcmp(argv[i], "--height") && i+1 < argc)  p.height    = atoi(argv[++i]);
+        if (!strcmp(argv[i], "--steps")  && i+1 < argc)  p.max_steps = atoi(argv[++i]);
+    }
+
+    if (!animate) nFrames = 1;
+
+    printf("╔══════════════════════════════════════════╗\n");
+    printf("║  Aether — Accretion Disk  (Phase 3)       ║\n");
+    printf("╚══════════════════════════════════════════╝\n\n");
+    printf("  Resolution : %d × %d\n",  p.width, p.height);
+    printf("  Spin  a/M  : %.3f\n",     p.a / p.M);
+    printf("  Horizon r+ : %.4f M\n",   p.r_horizon);
+    printf("  ISCO       : %.4f M\n",   p.r_disk_in);
+    printf("  Observer   : r = %.1f M,  θ = %.1f° (near-equatorial)\n",
+           p.r_obs, p.theta_obs * 180.0f / (float)M_PI);
+    printf("  FOV        : %.3f rad\n", p.fov);
+    printf("  Disk temp  : %.0f K\n",   p.disk_temp);
+    printf("  Disk range : %.3f M – %.1f M\n", p.r_disk_in, p.r_disk_out);
+    printf("  Frames     : %d\n\n", nFrames);
+
+    size_t bufSize = (size_t)p.width * p.height * sizeof(float3);
+    float3 *d_buf, *h_buf;
+    CUDA_CHECK(cudaMalloc(&d_buf, bufSize));
+    h_buf = (float3*)malloc(bufSize);
+
+    dim3 blockDim(16, 16);
+    dim3 gridDim(
+        (p.width  + blockDim.x - 1) / blockDim.x,
+        (p.height + blockDim.y - 1) / blockDim.y
+    );
+
+    char mkCmd[600];
+    snprintf(mkCmd, sizeof(mkCmd), "mkdir -p %s", outDir);
+    system(mkCmd);
+
+    cudaEvent_t t0, t1;
+    CUDA_CHECK(cudaEventCreate(&t0));
+    CUDA_CHECK(cudaEventCreate(&t1));
+
+    for (int f = 0; f < nFrames; f++) {
+        if (animate) {
+            // Sine-eased sweep: 87° → 74° → 87° over nFrames
+            // u = 0 at f=0, u = 1 at f=nFrames/2, u = 0 at f=nFrames-1
+            float t = (float)f / (float)(nFrames - 1);
+            float u = 0.5f - 0.5f * cosf(t * 2.0f * (float)M_PI);
+            float deg = 87.0f - u * 13.0f;   // 87° → 74° → 87°
+            p.frame_theta = deg * (float)M_PI / 180.0f;
+        }
+
+        printf("  Frame %d/%d  θ = %.2f° ...\n",
+               f+1, nFrames, p.frame_theta * 180.0f / (float)M_PI);
+
+        CUDA_CHECK(cudaEventRecord(t0));
+        renderAccretion<<<gridDim, blockDim>>>(d_buf, p);
+        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cudaDeviceSynchronize());
+        CUDA_CHECK(cudaEventRecord(t1));
+        CUDA_CHECK(cudaEventSynchronize(t1));
+
+        float ms = 0.0f;
+        CUDA_CHECK(cudaEventElapsedTime(&ms, t0, t1));
+        printf("  Done in %.1f ms\n", ms);
+
+        CUDA_CHECK(cudaMemcpy(h_buf, d_buf, bufSize, cudaMemcpyDeviceToHost));
+
+        char outPath[512];
+        if (animate)
+            snprintf(outPath, sizeof(outPath), "%s/frame_%04d.png", outDir, f);
+        else
+            snprintf(outPath, sizeof(outPath), "%s/frame_0000.png", outDir);
+
+        writePNG(outPath, h_buf, p.width, p.height);
+        printf("  Saved → %s\n\n", outPath);
+    }
+
+    free(h_buf);
+    CUDA_CHECK(cudaFree(d_buf));
+    CUDA_CHECK(cudaEventDestroy(t0));
+    CUDA_CHECK(cudaEventDestroy(t1));
+
+    return 0;
+}

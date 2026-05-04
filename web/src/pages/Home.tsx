@@ -26,8 +26,8 @@ const EXHIBITS: ExhibitMeta[] = [
     name: 'Kerr Accretion Disk',
     domain: 'relativistic',
     phase: 3,
-    status: 'planned',
-    tagline: 'Full Interstellar-style render with relativistic Doppler shift and gravitational redshift coloring the accretion disk.',
+    status: 'live',
+    tagline: 'Near-equatorial close-up at r=30M — the far disk gravitationally lensed over the shadow, Doppler-shifted thermal emission spanning 0.1–3.5× in frequency ratio, and the photon ring at the shadow boundary.',
   },
   {
     id: 'supernova-ia',
