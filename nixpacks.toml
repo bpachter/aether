@@ -11,4 +11,4 @@ cmds = [
 cmds = ["cd web && npm run build"]
 
 [start]
-cmd = "uvicorn server:app --host 0.0.0.0 --port $PORT"
+cmd = "python -m uvicorn server:app --host 0.0.0.0 --port $PORT"
