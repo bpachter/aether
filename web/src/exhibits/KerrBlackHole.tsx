@@ -52,11 +52,15 @@ export default function KerrBlackHole() {
         </div>
       </header>
 
-      {/* ── Render ── */}
+      {/* ── Animation ── */}
       <section className={`${styles.section} container`}>
-        <img
-          src="/renders/kerr.png"
-          alt="Kerr black hole — rotating at a=0.9M — Doppler-shifted accretion disk, asymmetric shadow, and photon ring rendered on RTX 4090"
+        <video
+          src="/renders/kerr.webm"
+          autoPlay
+          loop
+          muted
+          playsInline
+          poster="/renders/kerr.png"
           style={{
             width: '100%',
             borderRadius: 'var(--radius-lg)',
@@ -65,7 +69,7 @@ export default function KerrBlackHole() {
           }}
         />
         <p style={{ marginTop: 12, fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
-          RTX 4090 · 1920×1080 · 16.8ms · 2,088,960 photons · RK4 Kerr geodesic integrator · a=0.9M · θ=77° · 6500K disk
+          RTX 4090 · 1920×1080 · 16.8ms/frame · 300 frames · 4.8MB WebM · a=0.9M · θ 80°→15°→80° · observer sweeps pole to equator
         </p>
       </section>
 

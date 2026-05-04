@@ -18,7 +18,7 @@ const EXHIBITS: ExhibitMeta[] = [
     domain: 'relativistic',
     phase: 2,
     status: 'live',
-    tagline: 'A rotating black hole dragging spacetime itself. Frame dragging, asymmetric gravitational lensing, Doppler-shifted accretion disk.',
+    tagline: 'A rotating black hole at a=0.9M. Frame dragging, Doppler-shifted disk, asymmetric shadow — 300-frame animation sweeping observer from equatorial to polar.',
   },
   {
     id: 'accretion-disk',
